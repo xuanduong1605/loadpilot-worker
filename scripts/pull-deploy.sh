@@ -4,10 +4,11 @@ umask 077
 
 state=/var/lib/loadpilot-worker
 checkout="$state/repository"
-repo=git@github.com:xuanduong1605/loadpilot-worker.git
+repo=https://github.com/xuanduong1605/loadpilot-worker.git
+legacy_repo=git@github.com:xuanduong1605/loadpilot-worker.git
 worker=loadpilot-worker-k3s.service
 relay=loadpilot-worker-relay.service
-export GIT_SSH_COMMAND='ssh -F /dev/null -i /etc/loadpilot-worker/github_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/loadpilot-worker/github_known_hosts'
+export GIT_TERMINAL_PROMPT=0
 
 mkdir -p "$state" "$checkout"
 exec 9>"$state/deploy.lock"
@@ -16,7 +17,13 @@ if [[ ! -d $checkout/.git ]]; then
   git -C "$checkout" init -q
   git -C "$checkout" remote add origin "$repo"
 fi
-[[ $(git -C "$checkout" remote get-url origin) == "$repo" ]]
+origin=$(git -C "$checkout" remote get-url origin)
+if [[ $origin == "$legacy_repo" ]]; then
+  git -C "$checkout" remote set-url origin "$repo"
+elif [[ $origin != "$repo" ]]; then
+  echo 'Unexpected worker repository origin' >&2
+  exit 1
+fi
 git -C "$checkout" fetch --no-tags origin 'refs/heads/deployment:refs/remotes/origin/deployment'
 candidate=$(git -C "$checkout" rev-parse --verify 'refs/remotes/origin/deployment^{commit}')
 if [[ -s $state/applied-revision ]]; then

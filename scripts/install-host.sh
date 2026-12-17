@@ -9,11 +9,6 @@ for command in git curl ssh python3 bzip2 flock ip iptables ip6tables; do
 done
 install -d -m 0700 /etc/loadpilot-worker /var/lib/loadpilot-worker
 install -d -m 0755 /usr/local/lib/loadpilot-worker
-if [[ ! -s /etc/loadpilot-worker/github_key || ! -s /etc/loadpilot-worker/github_known_hosts ]]; then
-  echo 'Provision the read-only GitHub deployment key and verified host key first.' >&2
-  exit 1
-fi
-chmod 0600 /etc/loadpilot-worker/github_key
 install -m 0755 "$root/scripts/pull-deploy.sh" /usr/local/lib/loadpilot-worker/pull-deploy.sh
 install -m 0644 "$root/systemd/loadpilot-worker-deploy.service" "$root/systemd/loadpilot-worker-deploy.timer" "$root/systemd/loadpilot-worker-relay.service" /etc/systemd/system/
 systemctl daemon-reload

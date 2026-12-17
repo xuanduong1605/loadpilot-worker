@@ -144,23 +144,7 @@ The example credential expires after one hour. The current deployment uses manua
 
 The [GitHub Actions workflow](.github/workflows/worker.yml) tests changes on a disposable Ubuntu runner, including real execution and network-isolation checks. Successful changes to `main` advance the `deployment` branch. Pull requests are tested without publishing deployment revisions.
 
-Repository maintainers can enable the optional systemd deployment timer after manually validating the worker. The updater currently authenticates to the configured repository using a read-only SSH deploy key; forks should configure their own repository URL in [`scripts/pull-deploy.sh`](scripts/pull-deploy.sh) before enabling automatic updates.
-
-### Configure the read-only GitHub deployment key
-
-```bash
-sudo install -d -m 0700 /etc/loadpilot-worker
-sudo test -f /etc/loadpilot-worker/github_key || sudo ssh-keygen -t ed25519 \
-  -N '' -C loadpilot-worker-deployment -f /etc/loadpilot-worker/github_key
-sudo cat /etc/loadpilot-worker/github_key.pub
-```
-
-Add the public key under the repository's **Settings → Deploy keys**, leaving write access disabled. Verify the GitHub server against its [published SSH host key fingerprints](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints):
-
-```bash
-printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' |
-  sudo tee /etc/loadpilot-worker/github_known_hosts >/dev/null
-```
+Repository maintainers can enable the optional systemd deployment timer after manually validating the worker. The updater fetches the public repository over HTTPS without a deployment key. Existing installations migrate the original GitHub SSH origin automatically. Forks should set the repository URL in [the updater](scripts/pull-deploy.sh) before installation.
 
 ### Enable and verify automatic updates
 
