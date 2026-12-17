@@ -1,101 +1,119 @@
-# LoadPilot K3s execution worker
+# LoadPilot Worker
 
-A native, single-node K3s cluster for LoadPilot's Kubernetes-based k6 execution jobs. The VPS backend and test target applications remain separate.
+Provisioning and deployment tools for an isolated, single-node Kubernetes worker that runs k6 load tests for LoadPilot. It is designed to run on a dedicated Linux machine and connect to a separate LoadPilot controller over a private network or SSH relay.
+
+## Architecture
 
 ```mermaid
 flowchart LR
-    G[GitHub main] --> CI[GitHub Actions integration tests]
+    C[LoadPilot controller] -->|Authenticated Kubernetes API| R[Private SSH relay]
+    R --> K
+    subgraph W[Linux worker host]
+        K[K3s + containerd] --> J[gVisor-sandboxed k6 Jobs]
+        N[Cilium network policies] --- J
+    end
+    J --> T[Approved test targets]
+    G[GitHub main] --> CI[Integration tests]
     CI --> D[Validated deployment branch]
-    D -->|Read-only SSH key| L[Ubuntu systemd deployment timer]
-    L --> K[Native K3s + Cilium + gVisor]
-    V[LoadPilot VPS] -->|Private SSH relay| K
-    K --> T[Approved test target]
+    D -->|Optional automatic updates| K
 ```
 
-| Component | Pinned version / configuration |
+- Native K3s cluster with one managed node and containerd.
+- gVisor sandbox for k6 execution Jobs.
+- Cilium network policies and a restricted runner namespace with separate service accounts for the controller and workload.
+- Kubernetes API firewall that limits access to the host and authorized worker networking.
+- Reproducible provisioning with pinned dependencies, verified download checksums, runtime checks, and live allow/deny smoke tests.
+- Optional systemd deployment timer that tracks the CI-validated release branch.
+
+## Components
+
+| Component | Pinned version or default |
 | --- | --- |
-| K3s | v1.34.13+k3s1, bundled containerd, one node |
-| Cilium | 1.20.4, Kubernetes IPAM, dedicated K3s CNI paths |
-| gVisor | release-20261214.0, systrap, `orderlab-gvisor` RuntimeClass |
-| k6 | Same image digest as the existing LoadPilot execution policy |
-| Worker namespace | `loadpilot-catalog-test` |
-| Worker API | TCP `16444`, host firewall permits loopback and local worker pods |
+| K3s | `v1.34.13+k3s1` |
+| Cilium | `1.20.4` |
+| gVisor | `release-20261214.0` |
+| k6 | Grafana k6 image pinned by digest |
+| Kubernetes API | `https://127.0.0.1:16444` |
+| Worker node | `loadpilot-worker` |
+| Runner namespace | `loadpilot-catalog-test` |
+| RuntimeClass | `orderlab-gvisor` |
 
-K3s runs as a systemd service on the Ubuntu host. It uses native containerd and requires administrator privileges for the initial installation. The namespace has restricted Pod Security, default-deny NetworkPolicy and separate runner/controller accounts.
+The namespace and RuntimeClass names are compatibility defaults for the LoadPilot execution controller. The worker's runtime configuration is under [`cluster/`](cluster/).
 
-## First-time manual deployment
+## Requirements
 
-Provision on a Linux x86_64 host with administrator authorization. This installer creates its own K3s data directory and systemd unit and refuses to adopt an existing Kubernetes installation. Review the Pod and Service CIDRs in `cluster/k3s.yaml`; they must be separate from the host's existing networks.
+- A dedicated Linux x86-64 host. Ubuntu is used for CI and the installation examples.
+- Administrator privileges for installing K3s, configuring network policies and firewall rules, and managing systemd services.
+- Internet access to retrieve pinned runtime dependencies and container images.
+- Network access to the test destinations approved by the controller.
 
-### 1. Install host tools
+Review the Pod and Service CIDRs in [`cluster/k3s.yaml`](cluster/k3s.yaml) against the host's network before installation. The provisioning scripts use their own K3s data directory and refuse to adopt an existing Kubernetes installation.
+
+## Manual installation
+
+### 1. Install prerequisites
 
 ```bash
-sudo -v
 sudo apt-get update
 sudo apt-get install -y git curl ca-certificates openssh-client python3 bzip2 iproute2 iptables conntrack socat
 ```
 
-### 2. Set up the private repository key
+### 2. Retrieve a validated revision
+
+The `deployment` branch contains revisions that have passed integration CI. Clone it into a root-owned installation directory:
 
 ```bash
-sudo install -d -m 0700 /etc/loadpilot-worker
-sudo test -f /etc/loadpilot-worker/github_key || sudo ssh-keygen -t ed25519 \
-  -N '' -C loadpilot-worker-laptop -f /etc/loadpilot-worker/github_key
-sudo cat /etc/loadpilot-worker/github_key.pub
-```
-
-Add the public key in this repository's Settings → Deploy keys. Leave write access disabled. Use GitHub's [published Ed25519 host key](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) to verify the server:
-
-```bash
-printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' |
-  sudo tee /etc/loadpilot-worker/github_known_hosts >/dev/null
-```
-
-### 3. Retrieve the approved revision
-
-Check that the GitHub Actions worker integration and publication jobs passed. Clone the `deployment` branch into a root-owned bootstrap checkout:
-
-```bash
-sudo env GIT_SSH_COMMAND='ssh -F /dev/null -i /etc/loadpilot-worker/github_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/loadpilot-worker/github_known_hosts' \
-  git clone --branch deployment git@github.com:xuanduong1605/loadpilot-worker.git /opt/loadpilot-worker
+sudo git clone --branch deployment \
+  https://github.com/xuanduong1605/loadpilot-worker.git /opt/loadpilot-worker
 cd /opt/loadpilot-worker
 sudo git rev-parse HEAD
 ```
 
-If this directory already contains an earlier checkout, fetch and inspect the new deployment branch before checking out its commit. Keep the bootstrap checkout root-owned, since its scripts are executed with sudo.
+For an existing installation, review the new revision before updating the checkout. The provisioning scripts run with administrator privileges.
 
-### 4. Install and test K3s
+### 3. Provision and verify the worker
 
 ```bash
-cd /opt/loadpilot-worker
 sudo scripts/reconcile.sh
+sudo scripts/verify.sh
 ```
 
-The script downloads checksum-verified K3s, Helm, Cilium and gVisor, configures containerd's gVisor handler, enables the dedicated K3s systemd unit, installs Cilium and the restricted worker namespace, then verifies permissions and executes real k6 allowed/blocked canary requests. A temporary Linux network namespace also checks that the API refuses connections from a non-worker network.
+The reconciliation script installs the runtimes, configures containerd and Cilium, starts K3s, applies access and network policies, and runs live smoke tests. Successful verification confirms the managed node, gVisor, Cilium, controller RBAC, Kubernetes API firewall, and allowed/blocked k6 canary behavior.
 
-Continue to VPS registration after the script reports `PASS` and removes the synthetic resources. Check the worker service and Kubernetes resources:
+Inspect the installed worker:
 
 ```bash
 sudo systemctl status loadpilot-worker-k3s.service
-sudo scripts/verify.sh
+sudo journalctl -u loadpilot-worker-k3s.service -n 100 --no-pager
 
 kube() {
   sudo env K3S_DATA_DIR=/var/lib/loadpilot-worker/k3s \
     /var/lib/loadpilot-worker/bin/k3s kubectl \
     --kubeconfig /var/lib/loadpilot-worker/worker.kubeconfig "$@"
 }
+
 kube get nodes
 kube get runtimeclass
 kube -n kube-system get daemonset cilium
 ```
 
-One node named `loadpilot-worker` must be `Ready`, with active Cilium and the `orderlab-gvisor` RuntimeClass. For startup logs use `sudo journalctl -u loadpilot-worker-k3s.service -n 100 --no-pager`.
+## Connect to LoadPilot
 
-### 5. Connect to the VPS and register the worker
+The controller needs private access to the worker's Kubernetes API and credentials for the restricted controller ServiceAccount.
 
-Provision a dedicated SSH relay identity and a VPS account restricted to remote forwarding on `127.0.0.1:16444`. The laptop holds the private relay key and the verified VPS host key. The file `/etc/loadpilot-worker/relay.env` contains `WORKER_RELAY=user@host`. The VPS listener must be available before enabling this connection.
+### Private SSH relay
 
-The persistent relay is installed and started independently:
+The included relay unit creates an outbound SSH connection from the worker to the controller host and exposes the worker API only on the controller's loopback interface. Provision a dedicated SSH account on the controller host with remote forwarding restricted to `127.0.0.1:16444`. Authenticate it with a dedicated key and verify the controller host's SSH key.
+
+Place the configuration on the worker under `/etc/loadpilot-worker/`:
+
+| File | Contents |
+| --- | --- |
+| `relay.env` | `WORKER_RELAY=worker-relay@controller.example.com` (replace with the controller address) |
+| `relay_key` | Dedicated SSH private key, mode `0600` |
+| `relay_known_hosts` | Verified SSH host key for the controller |
+
+With the corresponding remote SSH account configured, install and enable the relay:
 
 ```bash
 sudo install -m 0644 systemd/loadpilot-worker-relay.service /etc/systemd/system/
@@ -104,16 +122,47 @@ sudo systemctl enable --now loadpilot-worker-relay.service
 sudo systemctl status loadpilot-worker-relay.service
 ```
 
-Obtain the new public cluster CA and a scoped controller token from the laptop:
+### Register the worker
+
+Export the cluster CA and request a scoped, short-lived token. Keep both files outside the repository in a private directory:
 
 ```bash
-kube config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > ~/loadpilot-worker-ca.pem
-kube -n loadpilot-catalog-test create token loadpilot-controller --duration=1h
+umask 077
+mkdir -p ~/.local/state/loadpilot-worker-registration
+kube config view --raw --minify \
+  -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d \
+  > ~/.local/state/loadpilot-worker-registration/worker-ca.pem
+kube -n loadpilot-catalog-test create token loadpilot-controller --duration=1h \
+  > ~/.local/state/loadpilot-worker-registration/worker-token
 ```
 
-Register the worker in LoadPilot with `https://127.0.0.1:16444`, namespace `loadpilot-catalog-test`, the CA, and the token. Align the VPS execution grant with the new connection revision. The new node identity requires fresh, signed runtime admission evidence for reviewed load profiles. Keep tokens and kubeconfigs private and renew expiring credentials through the approved LoadPilot flow. A target API must be reachable through its explicitly approved destination from the laptop.
+Register the worker in LoadPilot using the API endpoint as seen from the controller (for the included relay, `https://127.0.0.1:16444`), the runner namespace, the CA, and the controller token. Configure the matching execution grant and complete any runtime admission verification required by the controller. Ensure the approved test destinations are reachable from the worker.
 
-## Enable CI/CD after manual validation
+The example credential expires after one hour. The current deployment uses manual credential rotation through LoadPilot's credential settings.
+
+## CI and automatic deployment
+
+The [GitHub Actions workflow](.github/workflows/worker.yml) tests changes on a disposable Ubuntu runner, including real execution and network-isolation checks. Successful changes to `main` advance the `deployment` branch. Pull requests are tested without publishing deployment revisions.
+
+Repository maintainers can enable the optional systemd deployment timer after manually validating the worker. The updater currently authenticates to the configured repository using a read-only SSH deploy key; forks should configure their own repository URL in [`scripts/pull-deploy.sh`](scripts/pull-deploy.sh) before enabling automatic updates.
+
+### Configure the read-only GitHub deployment key
+
+```bash
+sudo install -d -m 0700 /etc/loadpilot-worker
+sudo test -f /etc/loadpilot-worker/github_key || sudo ssh-keygen -t ed25519 \
+  -N '' -C loadpilot-worker-deployment -f /etc/loadpilot-worker/github_key
+sudo cat /etc/loadpilot-worker/github_key.pub
+```
+
+Add the public key under the repository's **Settings → Deploy keys**, leaving write access disabled. Verify the GitHub server against its [published SSH host key fingerprints](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints):
+
+```bash
+printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' |
+  sudo tee /etc/loadpilot-worker/github_known_hosts >/dev/null
+```
+
+### Enable and verify automatic updates
 
 ```bash
 cd /opt/loadpilot-worker
@@ -123,6 +172,15 @@ sudo journalctl -u loadpilot-worker-deploy.service -n 100 --no-pager
 sudo cat /var/lib/loadpilot-worker/applied-revision
 ```
 
-Pull requests and `main` changes provision native K3s on a disposable GitHub-hosted Ubuntu runner. After successful RBAC, firewall, runtime and allow/deny tests, the publication job fast-forwards `deployment` to the tested commit. The laptop timer fetches this revision with its read-only repository key and defers updates while any execution Jobs are unfinished. Once the update and smoke checks succeed, it records the applied revision. The laptop journal confirms actual deployment.
+The updater fetches the validated branch, defers reconciliation while execution Jobs are unfinished, and records the applied revision after successful reconciliation. The K3s service, relay, and deployment timer start automatically at boot when enabled.
 
-The K3s service is enabled during manual provisioning and starts after reboot. The optional deployment timer and relay service also start after reboot when enabled. K3s data, credentials, release state and administrative kubeconfig live outside the repository. Changing the immutable cluster configuration requires planned migration to preserve the registered worker identity.
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| [`cluster/`](cluster/) | Cluster networking, access policies, container runtime and smoke-test configuration |
+| [`scripts/`](scripts/) | Provisioning, reconciliation, verification, and deployment scripts |
+| [`systemd/`](systemd/) | K3s, relay, and deployment units |
+| [`.github/workflows/`](.github/workflows/) | CI integration and validated revision publication |
+
+Host configuration, runtime data, and administrative credentials are stored outside the Git checkout under `/etc/loadpilot-worker` and `/var/lib/loadpilot-worker`. Changes to immutable cluster settings require a planned migration to preserve the registered worker identity.
