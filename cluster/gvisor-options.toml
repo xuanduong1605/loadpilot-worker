@@ -1,4 +1,4 @@
-binary_name = "/opt/loadpilot/gvisor/release-20261102.0/runsc"
+binary_name = "/usr/local/lib/loadpilot-worker/gvisor/current/runsc"
 grouping = true
 [runsc_config]
   platform = "systrap"

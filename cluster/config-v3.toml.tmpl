@@ -1,0 +1,8 @@
+{{ template "base" . }}
+
+# Dedicated gVisor runtime; K3s's default runc runtime remains available for system pods.
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'orderlab-runsc']
+  runtime_type = "io.containerd.runsc.v1"
+  [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'orderlab-runsc'.options]
+    TypeUrl = "io.containerd.runsc.v1.options"
+    ConfigPath = "/etc/loadpilot-worker/gvisor-options.toml"

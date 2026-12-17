@@ -1,8 +1,7 @@
 [Unit]
 Description=Reconcile LoadPilot worker from the validated GitHub revision
 Wants=network-online.target
-After=network-online.target docker.service
-Requires=docker.service
+After=network-online.target
 
 [Service]
 Type=oneshot

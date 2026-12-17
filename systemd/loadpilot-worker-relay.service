@@ -1,8 +1,8 @@
 [Unit]
 Description=Private Kubernetes API relay to the LoadPilot VPS
 Wants=network-online.target
-After=network-online.target docker.service
-Requires=docker.service
+After=network-online.target loadpilot-worker-k3s.service
+Wants=loadpilot-worker-k3s.service
 
 [Service]
 Type=simple

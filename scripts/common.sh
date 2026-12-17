@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# Shared paths for a single dedicated worker cluster.
 set -euo pipefail
+umask 077
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-STATE_DIR=${WORKER_STATE_DIR:-"$ROOT/.worker-state"}
-mkdir -p "$STATE_DIR/bin" "$STATE_DIR/cache"
-export PATH="$STATE_DIR/bin:$PATH"
-export KUBECONFIG="$STATE_DIR/worker.kubeconfig"
-CLUSTER=loadpilot-worker
+STATE_DIR=/var/lib/loadpilot-worker
+CONFIG_DIR=/etc/loadpilot-worker
+SERVICE=loadpilot-worker-k3s.service
+NODE=loadpilot-worker
 NAMESPACE=loadpilot-catalog-test
-NODES=(loadpilot-worker-control-plane loadpilot-worker-worker)
+K3S_RELEASE=v1.34.13+k3s1
+GVISOR_RELEASE=release-20261214.0
+GVISOR_LABEL=runsc-20261214-0
+GVISOR_ROOT=/usr/local/lib/loadpilot-worker/gvisor
+GVISOR_DEST="$GVISOR_ROOT/$GVISOR_RELEASE"
 K6_IMAGE=docker.io/grafana/k6@sha256:3ddc8b1a33a2c3d8edc6e99b6a762ae36cba08788463458f5e6a7703e14eb77d
-GVISOR_RELEASE=release-20261102.0
-GVISOR_DEST=/opt/loadpilot/gvisor/$GVISOR_RELEASE
+export KUBECONFIG="$STATE_DIR/worker.kubeconfig"
+export K3S_DATA_DIR="$STATE_DIR/k3s"
+export PATH="$STATE_DIR/bin:$PATH"
 
 download() {
   local url=$1 sha=$2 file=$3
@@ -28,14 +32,26 @@ download() {
   fi
 }
 
+install_if_changed() {
+  local source=$1 destination=$2 mode=$3
+  if [[ ! -f $destination ]] || ! cmp -s "$source" "$destination"; then
+    local temporary
+    temporary=$(mktemp "${destination}.XXXXXX")
+    install -m "$mode" "$source" "$temporary"
+    mv -fT "$temporary" "$destination"
+  fi
+}
+
 kube() {
-  kubectl --context "kind-$CLUSTER" "$@"
+  "$STATE_DIR/bin/k3s" kubectl --kubeconfig "$KUBECONFIG" "$@"
 }
 
 check_context() {
   [[ $(kube config view --minify -o jsonpath='{.clusters[0].cluster.server}') == https://127.0.0.1:16444 ]]
-  [[ $(kube config current-context) == "kind-$CLUSTER" ]]
-  for node in "${NODES[@]}"; do
-    [[ $(kube get node "$node" -o jsonpath='{.metadata.labels.loadpilot\.dev/managed-by}') == loadpilot-worker ]]
-  done
+  [[ $(kube get nodes -o name) == "node/$NODE" ]]
+  [[ $(kube get node "$NODE" -o jsonpath='{.metadata.labels.loadpilot\.dev/managed-by}') == loadpilot-worker ]]
+}
+
+unfinished_jobs() {
+  kube -n "$NAMESPACE" get jobs -o json | python3 "$ROOT/scripts/unfinished-jobs.py"
 }

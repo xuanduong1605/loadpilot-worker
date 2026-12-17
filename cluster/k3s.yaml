@@ -1,0 +1,19 @@
+data-dir: /var/lib/loadpilot-worker/k3s
+write-kubeconfig: /var/lib/loadpilot-worker/worker.kubeconfig
+write-kubeconfig-mode: '0600'
+node-name: loadpilot-worker
+node-label:
+  - loadpilot.dev/managed-by=loadpilot-worker
+https-listen-port: 16444
+bind-address: 0.0.0.0
+tls-san:
+  - 127.0.0.1
+cluster-cidr: 10.246.0.0/16
+service-cidr: 10.98.0.0/16
+flannel-backend: none
+disable-network-policy: true
+disable:
+  - traefik
+  - servicelb
+  - local-storage
+  - metrics-server

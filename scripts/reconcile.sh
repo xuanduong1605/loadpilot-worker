@@ -1,51 +1,69 @@
 #!/usr/bin/env bash
 set -euo pipefail
-umask 077
 source "$(dirname "$0")/common.sh"
-"$ROOT/scripts/install-tools.sh"
+[[ $EUID == 0 ]] || { echo 'Run this K3s installation with sudo.' >&2; exit 1; }
 
-config_digest=$(sha256sum "$ROOT/cluster/kind.yaml" | cut -d ' ' -f 1)
-if kind get clusters | grep -Fxq "$CLUSTER"; then
-  if [[ ! -f $STATE_DIR/cluster-config.sha256 || $(cat "$STATE_DIR/cluster-config.sha256") != "$config_digest" ]]; then
-    echo 'Existing cluster configuration differs. A planned worker cluster migration is required.' >&2
+for command in curl git python3 bzip2 ip iptables ip6tables ss systemctl; do
+  command -v "$command" >/dev/null || { echo "Missing host prerequisite: $command" >&2; exit 1; }
+done
+install -d -m 0700 "$STATE_DIR" "$CONFIG_DIR"
+install -d -m 0755 /usr/local/lib/loadpilot-worker
+
+config_digest=$(sha256sum "$ROOT/cluster/k3s.yaml" | cut -d ' ' -f 1)
+if [[ -f $STATE_DIR/cluster-config.sha256 ]]; then
+  if [[ $(cat "$STATE_DIR/cluster-config.sha256") != "$config_digest" ]]; then
+    echo 'Existing cluster configuration differs. Plan the cluster migration before applying it.' >&2
     exit 1
   fi
-  for node in "${NODES[@]}"; do
-    [[ $(docker inspect -f '{{index .Config.Labels "io.x-k8s.kind.cluster"}}' "$node") == "$CLUSTER" ]]
-    docker start "$node" >/dev/null
-  done
-  [[ -s $KUBECONFIG ]] || kind export kubeconfig --name "$CLUSTER" --kubeconfig "$KUBECONFIG"
+  if [[ -s $KUBECONFIG ]]; then
+    systemctl start "$SERVICE"
+    kube get --raw=/readyz >/dev/null
+    check_context
+    if kube get namespace "$NAMESPACE" >/dev/null 2>&1 && [[ $(unfinished_jobs) != 0 ]]; then
+      echo 'Worker has unfinished jobs. Deferring deployment.' >&2
+      exit 75
+    fi
+  fi
 else
-  if [[ -f $STATE_DIR/cluster-config.sha256 ]]; then
-    echo 'Previously provisioned cluster is missing. Recovery requires a new worker identity.' >&2
+  if systemctl is-active --quiet k3s.service k3s-agent.service kubelet.service ||
+     [[ -s $KUBECONFIG || -d $STATE_DIR/k3s/server/db || -n $(ss -H -ltn 'sport = :16444') ]]; then
+    echo 'An existing Kubernetes installation or listener conflicts with the dedicated worker.' >&2
     exit 1
   fi
-  kind create cluster --name "$CLUSTER" --config "$ROOT/cluster/kind.yaml" --kubeconfig "$KUBECONFIG" --wait 0s
-  printf '%s\n' "$config_digest" > "$STATE_DIR/cluster-config.sha256"
 fi
 
-for attempt in {1..60}; do
-  if kube get --raw=/readyz >/dev/null 2>&1; then break; fi
+runtime_digest=$({ printf '%s\n' "$K3S_RELEASE" "$GVISOR_RELEASE"; cat "$ROOT/cluster/config-v3.toml.tmpl" "$ROOT/cluster/gvisor-options.toml" "$ROOT/systemd/loadpilot-worker-k3s.service"; } | sha256sum | cut -d ' ' -f 1)
+"$ROOT/scripts/install-tools.sh"
+"$ROOT/scripts/install-runtime.sh"
+install_if_changed "$ROOT/cluster/k3s.yaml" "$CONFIG_DIR/k3s.yaml" 0600
+install_if_changed "$ROOT/scripts/firewall.sh" /usr/local/lib/loadpilot-worker/firewall.sh 0755
+install_if_changed "$ROOT/systemd/loadpilot-worker-k3s.service" "/etc/systemd/system/$SERVICE" 0644
+printf '%s\n' "$config_digest" > "$STATE_DIR/cluster-config.sha256"
+systemctl daemon-reload
+systemctl enable "$SERVICE"
+if systemctl is-active --quiet "$SERVICE"; then
+  if [[ ! -f $STATE_DIR/runtime-config.sha256 || $(cat "$STATE_DIR/runtime-config.sha256") != "$runtime_digest" ]]; then
+    systemctl restart "$SERVICE"
+  fi
+else
+  systemctl start "$SERVICE"
+fi
+/usr/local/lib/loadpilot-worker/firewall.sh
+
+for attempt in {1..90}; do
+  if kube get --raw=/readyz >/dev/null 2>&1 && kube get node "$NODE" >/dev/null 2>&1; then break; fi
   sleep 2
 done
 kube get --raw=/readyz
 check_context
-
-# Defer changes while any LoadPilot job is pending or running. The laptop timer retries.
-if kube get namespace "$NAMESPACE" >/dev/null 2>&1; then
-  unfinished=$(kube -n "$NAMESPACE" get jobs -o json | python3 "$ROOT/scripts/unfinished-jobs.py")
-  if [[ $unfinished != 0 ]]; then
-    echo 'Worker has unfinished jobs. Deferring this deployment.' >&2
-    exit 75
-  fi
-fi
+printf '%s\n' "$runtime_digest" > "$STATE_DIR/runtime-config.sha256"
 
 helm upgrade --install cilium "$STATE_DIR/cache/cilium-1.20.4.tgz" \
-  --kube-context "kind-$CLUSTER" --namespace kube-system \
-  --values "$ROOT/cluster/cilium-values.yaml" --atomic --timeout 8m
+  --namespace kube-system --values "$ROOT/cluster/cilium-values.yaml" --atomic --timeout 8m
 kube rollout status daemonset/cilium -n kube-system --timeout=300s
-kube wait --for=condition=Ready nodes --all --timeout=300s
-"$ROOT/scripts/install-runtime.sh"
+kube wait --for=condition=Ready "node/$NODE" --timeout=300s
+kube label node "$NODE" "orderlab.dev/sandbox=$GVISOR_LABEL" --overwrite
+kube apply -f "$ROOT/cluster/runtime-class.yaml"
 kube apply -f "$ROOT/cluster/access.yaml"
 "$ROOT/scripts/verify.sh"
 "$ROOT/scripts/smoke.sh"

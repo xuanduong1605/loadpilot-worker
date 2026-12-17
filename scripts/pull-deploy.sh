@@ -2,10 +2,11 @@
 set -euo pipefail
 umask 077
 
-state=${WORKER_STATE_DIR:-/var/lib/loadpilot-worker}
+state=/var/lib/loadpilot-worker
 checkout="$state/repository"
 repo=git@github.com:xuanduong1605/loadpilot-worker.git
-export WORKER_STATE_DIR="$state"
+worker=loadpilot-worker-k3s.service
+relay=loadpilot-worker-relay.service
 export GIT_SSH_COMMAND='ssh -F /dev/null -i /etc/loadpilot-worker/github_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/loadpilot-worker/github_known_hosts'
 
 mkdir -p "$state" "$checkout"
@@ -21,29 +22,24 @@ candidate=$(git -C "$checkout" rev-parse --verify 'refs/remotes/origin/deploymen
 if [[ -s $state/applied-revision ]]; then
   applied=$(cat "$state/applied-revision")
   if [[ $candidate == "$applied" ]]; then
-    for node in loadpilot-worker-control-plane loadpilot-worker-worker; do
-      [[ $(docker inspect -f '{{index .Config.Labels "io.x-k8s.kind.cluster"}}' "$node") == loadpilot-worker ]]
-      if [[ $(docker inspect -f '{{.State.Running}}' "$node") != true ]]; then
-        docker start "$node" >/dev/null
-      fi
-    done
+    systemctl start "$worker"
     echo "Validated revision $applied already applied"
     exit 0
   fi
   git -C "$checkout" merge-base --is-ancestor "$applied" "$candidate"
 fi
 git -C "$checkout" checkout --quiet --detach "$candidate"
-relay=loadpilot-worker-relay.service
+
+unfinished_jobs() {
+  K3S_DATA_DIR="$state/k3s" "$state/bin/k3s" kubectl --kubeconfig "$state/worker.kubeconfig" -n loadpilot-catalog-test get jobs -o json |
+    python3 "$checkout/scripts/unfinished-jobs.py"
+}
+
 if systemctl is-active --quiet "$relay"; then
-  unfinished_jobs() {
-    "$state/bin/kubectl" --kubeconfig "$state/worker.kubeconfig" -n loadpilot-catalog-test get jobs -o json |
-      python3 "$checkout/scripts/unfinished-jobs.py"
-  }
   if [[ $(unfinished_jobs) != 0 ]]; then
     echo 'Worker has unfinished jobs. Deferring deployment.'
     exit 75
   fi
-  # Prevent new remote jobs while reconciling. Existing unfinished jobs defer the update.
   trap 'systemctl start "$relay"' EXIT
   systemctl stop "$relay"
   if [[ $(unfinished_jobs) != 0 ]]; then

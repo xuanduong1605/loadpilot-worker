@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   integration:
-    name: Validate isolated Kubernetes worker
+    name: Validate native K3s worker
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -21,23 +21,26 @@ jobs:
           persist-credentials: false
       - name: Validate shell syntax
         run: for script in scripts/*.sh; do bash -n "$script"; done
-      - name: Reconcile worker and execute isolation smoke tests
-        run: scripts/reconcile.sh
+      - name: Prepare native K3s host
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bzip2 iproute2 iptables conntrack socat
+      - name: Reconcile K3s and execute isolation smoke tests
+        run: sudo scripts/reconcile.sh
       - name: Diagnostics
         if: failure()
         run: |
-          if [[ -x .worker-state/bin/kubectl && -f .worker-state/worker.kubeconfig ]]; then
-            export KUBECONFIG="$PWD/.worker-state/worker.kubeconfig"
-            .worker-state/bin/kubectl get nodes -o wide || true
-            .worker-state/bin/kubectl get pods -A -o wide || true
-            .worker-state/bin/kubectl get events -A --sort-by=.lastTimestamp | tail -n 70 || true
+          sudo journalctl -u loadpilot-worker-k3s.service -n 200 --no-pager || true
+          if sudo test -f /var/lib/loadpilot-worker/worker.kubeconfig; then
+            kube() { sudo env K3S_DATA_DIR=/var/lib/loadpilot-worker/k3s /var/lib/loadpilot-worker/bin/k3s kubectl --kubeconfig /var/lib/loadpilot-worker/worker.kubeconfig "$@"; }
+            kube get nodes -o wide || true
+            kube get pods -A -o wide || true
+            kube get events -A --sort-by=.lastTimestamp | tail -n 70 || true
           fi
-      - name: Remove disposable CI cluster
+          sudo tail -n 100 /var/lib/loadpilot-worker/k3s/agent/containerd/containerd.log || true
+      - name: Stop disposable CI cluster
         if: always()
-        run: |
-          if [[ -x .worker-state/bin/kind ]]; then
-            .worker-state/bin/kind delete cluster --name loadpilot-worker
-          fi
+        run: sudo systemctl stop loadpilot-worker-k3s.service || true
 
   publish:
     name: Publish validated revision for laptop

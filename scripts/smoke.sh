@@ -1,30 +1,76 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
+[[ $EUID == 0 ]]
 check_context
 name="lp-smoke-$(date +%s)-$RANDOM"
-canary="$name-canary"
-canary_image=docker.io/library/busybox@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+netns="lp-smoke-$$"
+host_veth="lph$$"
+guest_veth="lpg$$"
+canary_ip=192.0.2.2
+host_ip=192.0.2.1
+fixture_dir=$(mktemp -d "$STATE_DIR/cache/smoke.XXXXXX")
+http_pid=
+netns_created=false
+veth_created=false
 
 cleanup() {
   kube -n "$NAMESPACE" delete jobs,networkpolicies,configmaps -l "loadpilot.dev/smoke=$name" --ignore-not-found --wait=true --timeout=60s >/dev/null 2>&1 || true
-  docker rm -f "$canary" >/dev/null 2>&1 || true
+  if [[ -n $http_pid ]]; then
+    kill "$http_pid" 2>/dev/null || true
+    wait "$http_pid" 2>/dev/null || true
+  fi
+  if [[ $veth_created == true ]]; then
+    ip link delete "$host_veth" 2>/dev/null || true
+  fi
+  if [[ $netns_created == true ]]; then
+    ip netns delete "$netns" 2>/dev/null || true
+  fi
+  rm -rf -- "$fixture_dir"
 }
 trap cleanup EXIT
 
-for node in "${NODES[@]}"; do
-  docker exec "$node" crictl pull "$K6_IMAGE"
-done
-docker run --detach --name "$canary" --network kind --label "loadpilot.dev/smoke=$name" \
-  "$canary_image" sh -c 'mkdir -p /www; echo loadpilot-worker-smoke > /www/index.html; exec httpd -f -p 8080 -h /www' >/dev/null
+# Use an external-to-Kubernetes canary for the same IP-based policy as LoadPilot jobs.
+ip -j -4 route show table all | python3 -c '
+import ipaddress, json, sys
+fixture = ipaddress.ip_network("192.0.2.0/30")
+for route in json.load(sys.stdin):
+    destination = route.get("dst", "default")
+    if destination != "default" and ipaddress.ip_network(destination, strict=False).overlaps(fixture):
+        raise SystemExit(f"Canary network overlaps existing route {destination}")
+'
+ip netns add "$netns"
+netns_created=true
+ip link add "$host_veth" type veth peer name "$guest_veth"
+veth_created=true
+ip link set "$guest_veth" netns "$netns"
+ip addr add "$host_ip/30" dev "$host_veth"
+ip link set "$host_veth" up
+ip -n "$netns" addr add "$canary_ip/30" dev "$guest_veth"
+ip -n "$netns" link set "$guest_veth" up
+ip -n "$netns" link set lo up
+ip -n "$netns" route add default via "$host_ip"
+printf '%s\n' loadpilot-worker-smoke > "$fixture_dir/index.html"
+ip netns exec "$netns" python3 -m http.server 8080 --bind "$canary_ip" --directory "$fixture_dir" > "$fixture_dir/http.log" 2>&1 &
+http_pid=$!
 for attempt in {1..20}; do
-  if docker exec "$canary" wget -qO- http://127.0.0.1:8080/ | grep -Fxq loadpilot-worker-smoke; then break; fi
+  if curl --noproxy '*' --silent --fail --max-time 2 "http://$canary_ip:8080/" | grep -Fxq loadpilot-worker-smoke; then break; fi
   sleep 1
 done
-docker exec "$canary" wget -qO- http://127.0.0.1:8080/ | grep -Fxq loadpilot-worker-smoke
-ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$canary")
-[[ $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
+curl --noproxy '*' --silent --fail --max-time 2 "http://$canary_ip:8080/" | grep -Fxq loadpilot-worker-smoke
 
+kube config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$fixture_dir/ca.pem"
+api_result=0
+ip netns exec "$netns" curl --noproxy '*' --silent --show-error --connect-timeout 3 --max-time 5 \
+  --cacert "$fixture_dir/ca.pem" --connect-to "127.0.0.1:16444:$host_ip:16444" \
+  https://127.0.0.1:16444/readyz -o /dev/null || api_result=$?
+if [[ $api_result != 7 && $api_result != 28 ]]; then
+  echo "API firewall test failed (curl exit $api_result)" >&2
+  exit 1
+fi
+echo 'PASS: non-worker network cannot reach the Kubernetes API'
+
+k3s crictl --image-endpoint unix:///run/k3s/containerd/containerd.sock pull "$K6_IMAGE"
 kube -n "$NAMESPACE" create configmap "$name" --from-file="smoke.js=$ROOT/cluster/smoke-script.js" --dry-run=client -o yaml |
   kube label --local -f - "loadpilot.dev/smoke=$name" -o yaml |
   kube -n "$NAMESPACE" apply -f -
@@ -44,20 +90,17 @@ spec:
   egress:
     - to:
         - ipBlock:
-            cidr: $ip/32
+            cidr: $canary_ip/32
       ports:
         - protocol: TCP
           port: 8080
 EOF
 
-index=0
-for node in "${NODES[@]}"; do
-  for phase in allowed blocked; do
-    index=$((index + 1))
-    expect=false
-    [[ $phase != allowed ]] || expect=true
-    job="$name-$index"
-    kube -n "$NAMESPACE" apply -f - <<EOF
+for phase in allowed blocked; do
+  expect=false
+  [[ $phase != allowed ]] || expect=true
+  job="$name-$phase"
+  kube -n "$NAMESPACE" apply -f - <<EOF
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -77,9 +120,13 @@ spec:
       runtimeClassName: orderlab-gvisor
       serviceAccountName: runner
       automountServiceAccountToken: false
+      enableServiceLinks: false
+      dnsPolicy: None
+      dnsConfig:
+        nameservers: [127.0.0.1]
       restartPolicy: Never
       nodeSelector:
-        kubernetes.io/hostname: $node
+        kubernetes.io/hostname: $NODE
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -91,12 +138,14 @@ spec:
         - name: k6
           image: $K6_IMAGE
           imagePullPolicy: IfNotPresent
-          command: [k6, run, /scripts/smoke.js]
+          command: [k6, run, --no-usage-report, /scripts/smoke.js]
           env:
             - name: SMOKE_URL
-              value: http://$ip:8080/
+              value: http://$canary_ip:8080/
             - name: EXPECT_ALLOWED
               value: '$expect'
+            - name: TMPDIR
+              value: /output
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -114,7 +163,7 @@ spec:
               mountPath: /scripts
               readOnly: true
             - name: temp
-              mountPath: /tmp
+              mountPath: /output
       volumes:
         - name: script
           configMap:
@@ -123,17 +172,18 @@ spec:
           emptyDir:
             sizeLimit: 64Mi
 EOF
-    if ! kube -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout=110s; then
-      kube -n "$NAMESPACE" describe "job/$job"
-      kube -n "$NAMESPACE" logs "job/$job" || true
-      exit 1
-    fi
-    kube -n "$NAMESPACE" logs "job/$job"
-    echo "PASS: $node $phase synthetic canary"
-  done
+  if ! kube -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout=110s; then
+    kube -n "$NAMESPACE" describe "job/$job"
+    kube -n "$NAMESPACE" describe pods -l "job-name=$job"
+    kube -n "$NAMESPACE" logs "job/$job" || true
+    exit 1
+  fi
+  kube -n "$NAMESPACE" logs "job/$job"
+  echo "PASS: $NODE $phase synthetic canary"
 done
+
 cleanup
 [[ $(kube -n "$NAMESPACE" get jobs,networkpolicies,configmaps -l "loadpilot.dev/smoke=$name" -o name) == '' ]]
-[[ -z $(docker ps -aq --filter "name=^/$canary$") ]]
+! ip netns list | grep -Fq "$netns"
 trap - EXIT
 echo 'PASS: synthetic worker resources removed'

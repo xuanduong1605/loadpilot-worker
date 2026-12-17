@@ -1,7 +1,0 @@
-# LoadPilot worker gVisor handler
-[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.orderlab-runsc]
-  runtime_type = "io.containerd.runsc.v1"
-  base_runtime_spec = "/etc/containerd/cri-base.json"
-  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.orderlab-runsc.options]
-    TypeUrl = "io.containerd.runsc.v1.options"
-    ConfigPath = "/etc/containerd/orderlab-runsc.toml"

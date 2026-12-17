@@ -5,3 +5,8 @@ image:
   pullPolicy: IfNotPresent
 operator:
   replicas: 1
+enableIPv4Masquerade: true
+enableIPv6: false
+cni:
+  binPath: /var/lib/loadpilot-worker/k3s/data/cni
+  confPath: /var/lib/loadpilot-worker/k3s/agent/etc/cni/net.d

@@ -11,7 +11,7 @@ overhead:
     memory: 128Mi
 scheduling:
   nodeSelector:
-    orderlab.dev/sandbox: runsc-20261102-0
+    orderlab.dev/sandbox: runsc-20261214-0
   tolerations:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists
