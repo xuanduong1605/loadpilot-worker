@@ -30,22 +30,13 @@ if [[ -s $state/applied-revision ]]; then
 fi
 git -C "$checkout" checkout --quiet --detach "$candidate"
 
-unfinished_jobs() {
-  K3S_DATA_DIR="$state/k3s" "$state/bin/k3s" kubectl --kubeconfig "$state/worker.kubeconfig" -n loadpilot-catalog-test get jobs -o json |
-    python3 "$checkout/scripts/unfinished-jobs.py"
-}
-
+source "$checkout/scripts/common.sh"
 if systemctl is-active --quiet "$relay"; then
-  if [[ $(unfinished_jobs) != 0 ]]; then
-    echo 'Worker has unfinished jobs. Deferring deployment.'
-    exit 75
-  fi
+  require_idle_worker
   trap 'systemctl start "$relay"' EXIT
   systemctl stop "$relay"
-  if [[ $(unfinished_jobs) != 0 ]]; then
-    echo 'A job started before the relay closed. Deferring deployment.'
-    exit 75
-  fi
+  # Catch a submission that raced the first check before the relay closed.
+  require_idle_worker
 fi
 "$checkout/scripts/reconcile.sh"
 printf '%s\n' "$candidate" > "$state/applied-revision.tmp"

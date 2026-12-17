@@ -19,9 +19,9 @@ if [[ -f $STATE_DIR/cluster-config.sha256 ]]; then
     systemctl start "$SERVICE"
     kube get --raw=/readyz >/dev/null
     check_context
-    if kube get namespace "$NAMESPACE" >/dev/null 2>&1 && [[ $(unfinished_jobs) != 0 ]]; then
-      echo 'Worker has unfinished jobs. Deferring deployment.' >&2
-      exit 75
+    namespace=$(kube get namespace "$NAMESPACE" --ignore-not-found -o name)
+    if [[ -n $namespace ]]; then
+      require_idle_worker
     fi
   fi
 else

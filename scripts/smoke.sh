@@ -192,8 +192,13 @@ EOF
   echo "PASS: $NODE $phase synthetic canary"
 done
 
-cleanup
-[[ $(kube -n "$NAMESPACE" get jobs,networkpolicies,configmaps -l "loadpilot.dev/smoke=$name" -o name) == '' ]]
-! ip netns list | grep -Fq "$netns"
 trap - EXIT
+cleanup
+remaining=$(kube -n "$NAMESPACE" get jobs,networkpolicies,configmaps -l "loadpilot.dev/smoke=$name" -o name)
+[[ -z $remaining ]]
+namespaces=$(ip netns list)
+if grep -Fqw "$netns" <<< "$namespaces"; then
+  echo "Smoke network namespace still exists: $netns" >&2
+  exit 1
+fi
 echo 'PASS: synthetic worker resources removed'

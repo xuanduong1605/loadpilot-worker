@@ -57,6 +57,11 @@ check_context() {
   fi
 }
 
-unfinished_jobs() {
-  kube -n "$NAMESPACE" get jobs -o json | python3 "$ROOT/scripts/unfinished-jobs.py"
+require_idle_worker() {
+  local unfinished
+  unfinished=$(kube -n "$NAMESPACE" get jobs -o json | python3 "$ROOT/scripts/unfinished-jobs.py") || return 1
+  if [[ $unfinished != 0 ]]; then
+    echo 'Worker has unfinished jobs. Deferring deployment.' >&2
+    exit 75
+  fi
 }
