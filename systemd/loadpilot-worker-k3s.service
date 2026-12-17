@@ -6,7 +6,7 @@ After=network-online.target
 [Service]
 Type=notify
 Environment=PATH=/usr/local/lib/loadpilot-worker/gvisor/current:/var/lib/loadpilot-worker/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-UMask=0077
+UMask=0022
 Delegate=yes
 KillMode=process
 Restart=always

@@ -172,7 +172,17 @@ spec:
           emptyDir:
             sizeLimit: 64Mi
 EOF
-  if ! kube -n "$NAMESPACE" wait --for=condition=complete "job/$job" --timeout=110s; then
+  completed=false
+  for attempt in {1..55}; do
+    conditions=$(kube -n "$NAMESPACE" get "job/$job" -o jsonpath='{range .status.conditions[?(@.status=="True")]}{.type}{" "}{end}')
+    if [[ $conditions == *'Complete '* ]]; then
+      completed=true
+      break
+    fi
+    if [[ $conditions == *'Failed '* ]]; then break; fi
+    sleep 2
+  done
+  if [[ $completed != true ]]; then
     kube -n "$NAMESPACE" describe "job/$job"
     kube -n "$NAMESPACE" describe pods -l "job-name=$job"
     kube -n "$NAMESPACE" logs "job/$job" || true
