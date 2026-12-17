@@ -1,5 +1,12 @@
 {{ template "base" . }}
 
+# With Flannel disabled K3s can omit CNI directories from its base template.
+{{ if not (or .NodeConfig.AgentConfig.CNIBinDir .NodeConfig.AgentConfig.CNIConfDir) }}
+[plugins.'io.containerd.cri.v1.runtime'.cni]
+  bin_dirs = ["/var/lib/loadpilot-worker/k3s/data/cni"]
+  conf_dir = "/var/lib/loadpilot-worker/k3s/agent/etc/cni/net.d"
+{{ end }}
+
 # Dedicated gVisor runtime; K3s's default runc runtime remains available for system pods.
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'orderlab-runsc']
   runtime_type = "io.containerd.runsc.v1"

@@ -47,9 +47,14 @@ kube() {
 }
 
 check_context() {
-  [[ $(kube config view --minify -o jsonpath='{.clusters[0].cluster.server}') == https://127.0.0.1:16444 ]]
-  [[ $(kube get nodes -o name) == "node/$NODE" ]]
-  [[ $(kube get node "$NODE" -o jsonpath='{.metadata.labels.loadpilot\.dev/managed-by}') == loadpilot-worker ]]
+  local endpoint nodes owner
+  endpoint=$(kube config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+  nodes=$(kube get nodes -o name)
+  owner=$(kube get node "$NODE" -o jsonpath='{.metadata.labels.loadpilot\.dev/managed-by}')
+  if [[ $endpoint != https://127.0.0.1:16444 || $nodes != "node/$NODE" || $owner != loadpilot-worker ]]; then
+    printf 'Unexpected worker context: endpoint=%s nodes=%s owner=%s\n' "$endpoint" "$nodes" "$owner" >&2
+    return 1
+  fi
 }
 
 unfinished_jobs() {

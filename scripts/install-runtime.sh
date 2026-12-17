@@ -14,7 +14,7 @@ tar -xjf "$archive" -C "$staged" --no-same-owner
 ) > "$STATE_DIR/cache/gvisor-files.sha256"
 
 install -d -m 0755 "$GVISOR_ROOT" "$GVISOR_DEST"
-if ! (cd "$GVISOR_DEST" && sha256sum --check --status < "$STATE_DIR/cache/gvisor-files.sha256"); then
+if [[ ! -f $GVISOR_DEST/runsc ]] || ! (cd "$GVISOR_DEST" && sha256sum --check --status < "$STATE_DIR/cache/gvisor-files.sha256"); then
   cp -a "$staged/." "$GVISOR_DEST/"
 fi
 chmod -R a+rX "$GVISOR_DEST"
@@ -26,6 +26,7 @@ if [[ -e $GVISOR_ROOT/current && ! -L $GVISOR_ROOT/current ]]; then
 fi
 ln -sfn "$GVISOR_DEST" "$GVISOR_ROOT/current"
 install -d -m 0700 "$STATE_DIR/k3s/agent/etc/containerd"
+install -d -m 0755 "$STATE_DIR/k3s/data/cni" "$STATE_DIR/k3s/agent/etc/cni/net.d"
 install_if_changed "$ROOT/cluster/config-v3.toml.tmpl" "$STATE_DIR/k3s/agent/etc/containerd/config-v3.toml.tmpl" 0600
 install_if_changed "$ROOT/cluster/gvisor-options.toml" "$CONFIG_DIR/gvisor-options.toml" 0600
 "$GVISOR_DEST/runsc" --version | grep -F "$GVISOR_RELEASE"

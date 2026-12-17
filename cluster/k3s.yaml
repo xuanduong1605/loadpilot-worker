@@ -5,7 +5,6 @@ node-name: loadpilot-worker
 node-label:
   - loadpilot.dev/managed-by=loadpilot-worker
 https-listen-port: 16444
-bind-address: 0.0.0.0
 tls-san:
   - 127.0.0.1
 cluster-cidr: 10.246.0.0/16
