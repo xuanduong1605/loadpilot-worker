@@ -1,0 +1,6 @@
+.worker-state/
+*.key
+*.pem
+*.kubeconfig
+*.env
+__pycache__/

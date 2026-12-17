@@ -1,0 +1,18 @@
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: orderlab-gvisor
+  labels:
+    loadpilot.dev/managed-by: loadpilot-worker
+handler: orderlab-runsc
+overhead:
+  podFixed:
+    cpu: 50m
+    memory: 128Mi
+scheduling:
+  nodeSelector:
+    orderlab.dev/sandbox: runsc-20261102-0
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule

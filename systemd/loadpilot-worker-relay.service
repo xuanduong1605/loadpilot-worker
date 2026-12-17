@@ -1,0 +1,16 @@
+[Unit]
+Description=Private Kubernetes API relay to the LoadPilot VPS
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+UMask=0077
+EnvironmentFile=/etc/loadpilot-worker/relay.env
+ExecStart=/usr/bin/ssh -F /dev/null -NT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/loadpilot-worker/relay_known_hosts -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -i /etc/loadpilot-worker/relay_key -R 127.0.0.1:16444:127.0.0.1:16444 ${WORKER_RELAY}
+Restart=always
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

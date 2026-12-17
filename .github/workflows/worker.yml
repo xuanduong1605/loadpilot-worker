@@ -1,0 +1,66 @@
+name: Worker CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: Validate isolated Kubernetes worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Validate shell syntax
+        run: for script in scripts/*.sh; do bash -n "$script"; done
+      - name: Reconcile worker and execute isolation smoke tests
+        run: scripts/reconcile.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          if [[ -x .worker-state/bin/kubectl && -f .worker-state/worker.kubeconfig ]]; then
+            export KUBECONFIG="$PWD/.worker-state/worker.kubeconfig"
+            .worker-state/bin/kubectl get nodes -o wide || true
+            .worker-state/bin/kubectl get pods -A -o wide || true
+            .worker-state/bin/kubectl get events -A --sort-by=.lastTimestamp | tail -n 70 || true
+          fi
+      - name: Remove disposable CI cluster
+        if: always()
+        run: |
+          if [[ -x .worker-state/bin/kind ]]; then
+            .worker-state/bin/kind delete cluster --name loadpilot-worker
+          fi
+
+  publish:
+    name: Publish validated revision for laptop
+    needs: integration
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: loadpilot-worker-deployment
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+      - name: Advance the deployment branch after successful CI
+        run: |
+          existing=$(git ls-remote --heads origin refs/heads/deployment)
+          if [[ -n "$existing" ]]; then
+            git fetch --no-tags origin refs/heads/deployment:refs/remotes/origin/deployment
+            if git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/deployment; then
+              echo 'This revision (or a newer validated revision) is already published.'
+              exit 0
+            fi
+          fi
+          git push origin "$GITHUB_SHA:refs/heads/deployment"

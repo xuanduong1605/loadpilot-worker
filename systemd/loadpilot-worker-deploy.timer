@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for validated LoadPilot worker updates
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=60s
+Unit=loadpilot-worker-deploy.service
+
+[Install]
+WantedBy=timers.target

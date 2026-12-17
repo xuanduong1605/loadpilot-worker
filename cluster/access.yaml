@@ -1,0 +1,131 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: loadpilot-catalog-test
+  labels:
+    app.kubernetes.io/managed-by: loadpilot-worker
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.34
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: runner
+  namespace: loadpilot-catalog-test
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loadpilot-controller
+  namespace: loadpilot-catalog-test
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: loadpilot-catalog-test
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loadpilot-controller
+  namespace: loadpilot-catalog-test
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, patch, delete]
+  - apiGroups: ['']
+    resources: [configmaps]
+    verbs: [create, get, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [create, get, list, delete]
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: ['']
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: ['']
+    resources: [serviceaccounts]
+    resourceNames: [runner]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loadpilot-controller
+  namespace: loadpilot-catalog-test
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loadpilot-controller
+subjects:
+  - kind: ServiceAccount
+    name: loadpilot-controller
+    namespace: loadpilot-catalog-test
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loadpilot-catalog-test-runtime-read
+rules:
+  - apiGroups: ['']
+    resources: [nodes]
+    verbs: [get, list]
+  - apiGroups: ['']
+    resources: [namespaces]
+    resourceNames: [loadpilot-catalog-test]
+    verbs: [get]
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    resourceNames: [orderlab-gvisor]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loadpilot-catalog-test-runtime-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: loadpilot-catalog-test-runtime-read
+subjects:
+  - kind: ServiceAccount
+    name: loadpilot-controller
+    namespace: loadpilot-catalog-test
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loadpilot-catalog-test-cni-read
+  namespace: kube-system
+rules:
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    resourceNames: [cilium]
+    verbs: [get]
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loadpilot-catalog-test-cni-read
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loadpilot-catalog-test-cni-read
+subjects:
+  - kind: ServiceAccount
+    name: loadpilot-controller
+    namespace: loadpilot-catalog-test

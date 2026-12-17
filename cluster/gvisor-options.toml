@@ -1,0 +1,5 @@
+binary_name = "/opt/loadpilot/gvisor/release-20261102.0/runsc"
+grouping = true
+[runsc_config]
+  platform = "systrap"
+  systemd-cgroup = "true"
