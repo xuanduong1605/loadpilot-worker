@@ -138,7 +138,9 @@ kube -n loadpilot-catalog-test create token loadpilot-controller --duration=1h \
 
 Register the worker in LoadPilot using the API endpoint as seen from the controller (for the included relay, `https://127.0.0.1:16444`), the runner namespace, the CA, and the controller token. Configure the matching execution grant and complete any runtime admission verification required by the controller. Ensure the approved test destinations are reachable from the worker.
 
-The example credential expires after one hour. The current deployment uses manual credential rotation through LoadPilot's credential settings.
+The controller can request a new token only for its own ServiceAccount in the runner namespace. Anyone holding a valid controller token can extend access by renewing it. Protect it as a persistent credential.
+
+On a LoadPilot backend with renewal support, set `EXECUTION_WORKER_TOKEN_RENEWAL_ENABLED=true` and restart the backend. Save a fresh one-hour token in the worker settings, then select **Renew token now** and verify the expiry advances. By default the scheduler checks every five minutes and requests another hour when 30 minutes or less remain. If the token expires during an outage, repeat the bootstrap with a fresh token.
 
 ## CI and automatic deployment
 

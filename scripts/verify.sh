@@ -20,6 +20,16 @@ controller="system:serviceaccount:$NAMESPACE:loadpilot-controller"
 kube auth can-i create jobs --as="$controller" -n "$NAMESPACE" --quiet
 kube auth can-i get pods --subresource=log --as="$controller" -n "$NAMESPACE" --quiet
 kube auth can-i create networkpolicies --as="$controller" -n "$NAMESPACE" --quiet
+# Exercise the real TokenRequest without printing or storing the credential.
+kube -n "$NAMESPACE" --as="$controller" create token loadpilot-controller --duration=1h >/dev/null
+for account in runner default; do
+  decision=$(kube auth can-i create "serviceaccounts/$account" --subresource=token --as="$controller" -n "$NAMESPACE") || true
+  if [[ $decision != no ]]; then
+    echo "Expected token creation for $account to be denied" >&2
+    exit 1
+  fi
+done
+echo 'PASS: controller can renew its own token and cannot mint runner or default tokens'
 if kube auth can-i get secrets --as="$controller" -n "$NAMESPACE" --quiet ||
    kube auth can-i create pods --as="$controller" -n "$NAMESPACE" --quiet ||
    kube auth can-i create jobs --as="$controller" -n default --quiet; then
