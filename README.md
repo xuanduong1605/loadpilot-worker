@@ -142,6 +142,12 @@ The controller can request a new token only for its own ServiceAccount in the ru
 
 On a LoadPilot backend with renewal support, set `EXECUTION_WORKER_TOKEN_RENEWAL_ENABLED=true` and restart the backend. Save a fresh one-hour token in the worker settings, then select **Renew token now** and verify the expiry advances. By default the scheduler checks every five minutes and requests another hour when 30 minutes or less remain. If the token expires during an outage, repeat the bootstrap with a fresh token.
 
+## Automatic signed runtime verification (opt-in)
+
+The worker includes a verifier agent, a private synthetic canary, and a systemd timer. The agent uses the official LoadPilot `runtime-probe-tool` from an independently provisioned, checksum-pinned platform artifact. It executes all required probe phases against the actual worker, captures live evidence and publishes a signed receipt using a stable Ed25519 key kept on this host. The controller must implement the [verification API and enrollment contract](docs/runtime-verification.md) before the timer is enabled. Existing worker execution and token-renewal flows are independent.
+
+Reconciliation installs the agent but does not enable its timer. When the controller supports this feature, enroll once with an approved verifier artifact, the local destination grants and a dedicated HTTPS API credential. No per-experiment laptop command is necessary after enrollment. See [setup, API, and maintenance](docs/runtime-verification.md).
+
 ## CI and automatic deployment
 
 The [GitHub Actions workflow](.github/workflows/worker.yml) tests changes on a disposable Ubuntu runner, including real execution and network-isolation checks. Successful changes to `main` advance the `deployment` branch. Pull requests are tested without publishing deployment revisions.

@@ -21,12 +21,33 @@ jobs:
           persist-credentials: false
       - name: Validate shell syntax
         run: for script in scripts/*.sh; do bash -n "$script"; done
+      - name: Validate runtime verifier orchestration and bridge
+        run: |
+          python3 -m unittest discover -s tests -v
+          mkdir -p "$RUNNER_TEMP/verifier-bridge"
+          "${JAVA_HOME_21_X64:?JDK 21 is required}/bin/javac" --release 21 -d "$RUNNER_TEMP/verifier-bridge" scripts/RuntimeVerifierBridge.java
       - name: Prepare native K3s host
         run: |
           sudo apt-get update
           sudo apt-get install -y bzip2 iproute2 iptables conntrack socat
       - name: Reconcile K3s and execute isolation smoke tests
         run: sudo scripts/reconcile.sh
+      - name: Verify opt-in verifier installation
+        run: |
+          sudo systemd-analyze verify /etc/systemd/system/loadpilot-worker-verifier{,-canary}.service /etc/systemd/system/loadpilot-worker-verifier.timer
+          ! systemctl is-enabled --quiet loadpilot-worker-verifier.timer
+          sudo /usr/local/lib/loadpilot-worker/verifier/runtime-verifier-auth.sh
+          sudo -u loadpilot-verifier test -s /run/loadpilot-worker-verifier-auth/token
+          sudo -u loadpilot-verifier test -s /run/loadpilot-worker-verifier-auth/ca.pem
+          ! sudo -u loadpilot-verifier test -r /var/lib/loadpilot-worker/worker.kubeconfig
+          sudo systemd-run --unit=verifier-canary-ci --collect /usr/local/lib/loadpilot-worker/verifier/runtime-verifier-canary.sh
+          trap 'sudo systemctl stop verifier-canary-ci.service' EXIT
+          curl --noproxy '*' -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 2 http://198.19.255.2:18092/ready -o /dev/null
+          code=0
+          curl --noproxy '*' -fsS --max-time 2 http://198.19.255.2:18092/stall -o /dev/null || code=$?
+          test "$code" -eq 28
+          sudo systemctl stop verifier-canary-ci.service
+          trap - EXIT
       - name: Diagnostics
         if: failure()
         run: |

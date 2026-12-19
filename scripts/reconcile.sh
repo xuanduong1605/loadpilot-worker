@@ -3,6 +3,16 @@ set -euo pipefail
 source "$(dirname "$0")/common.sh"
 [[ $EUID == 0 ]] || { echo 'Run this K3s installation with sudo.' >&2; exit 1; }
 
+verification_lock=/var/lib/loadpilot-verifier-lock/operation.lock
+if [[ -f $verification_lock ]]; then
+  [[ ! -L $verification_lock ]]
+  # The updater may have already acquired this same open file description.
+  if [[ $(readlink /proc/$$/fd/8 2>/dev/null || true) != "$verification_lock" ]]; then
+    exec 8<>"$verification_lock"
+  fi
+  flock -n 8 || exit 75
+fi
+
 for command in curl git python3 bzip2 ip iptables ip6tables ss systemctl; do
   command -v "$command" >/dev/null || { echo "Missing host prerequisite: $command" >&2; exit 1; }
 done
@@ -67,3 +77,8 @@ kube apply -f "$ROOT/cluster/runtime-class.yaml"
 kube apply -f "$ROOT/cluster/access.yaml"
 "$ROOT/scripts/verify.sh"
 "$ROOT/scripts/smoke.sh"
+"$ROOT/scripts/install-runtime-verifier.sh"
+# An existing timer executes the installed updater, not the Git checkout.
+if [[ -f /usr/local/lib/loadpilot-worker/pull-deploy.sh ]]; then
+  install_if_changed "$ROOT/scripts/pull-deploy.sh" /usr/local/lib/loadpilot-worker/pull-deploy.sh 0755
+fi

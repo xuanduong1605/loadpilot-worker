@@ -1,0 +1,13 @@
+[Unit]
+Description=Private LoadPilot runtime verification canary
+After=loadpilot-worker-k3s.service
+Requires=loadpilot-worker-k3s.service
+ConditionPathExists=/etc/loadpilot-verifier/config.json
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=/usr/local/lib/loadpilot-worker/verifier/runtime-verifier-canary.sh
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s

@@ -1,0 +1,35 @@
+[Unit]
+Description=Claim and execute one LoadPilot signed runtime verification request
+Wants=network-online.target
+After=network-online.target loadpilot-worker-k3s.service loadpilot-worker-verifier-canary.service
+Requires=loadpilot-worker-k3s.service loadpilot-worker-verifier-canary.service
+ConditionPathExists=/etc/loadpilot-verifier/config.json
+ConditionPathExists=/etc/loadpilot-verifier/backend.token
+ConditionPathExists=/etc/loadpilot-verifier/platform.jar
+ConditionPathExists=/var/lib/loadpilot-verifier/issuer.pk8
+
+[Service]
+Type=oneshot
+User=loadpilot-verifier
+Group=loadpilot-verifier
+UMask=0077
+StateDirectory=loadpilot-verifier
+StateDirectoryMode=0700
+RuntimeDirectory=loadpilot-verifier
+RuntimeDirectoryMode=0700
+LoadCredential=config.json:/etc/loadpilot-verifier/config.json
+LoadCredential=backend.token:/etc/loadpilot-verifier/backend.token
+ExecStartPre=+/usr/local/lib/loadpilot-worker/verifier/runtime-verifier-auth.sh
+ExecStart=/usr/bin/python3 /usr/local/lib/loadpilot-worker/verifier/runtime-verifier.py
+TimeoutStartSec=14min
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+InaccessiblePaths=/var/lib/loadpilot-worker /etc/loadpilot-worker
+ReadWritePaths=/var/lib/loadpilot-verifier-lock/operation.lock
+CapabilityBoundingSet=
+LimitCORE=0
