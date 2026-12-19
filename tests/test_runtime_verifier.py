@@ -205,9 +205,12 @@ class RuntimeVerifierTests(unittest.TestCase):
 
             with patch.dict(os.environ, {'RUNTIME_DIRECTORY': directory}), patch.object(v, 'Verifier', FakeVerifier), \
                  patch.object(v.subprocess, 'check_output', return_value=b'k' * 44), \
-                 patch.object(v, 'verify_manifest', return_value=('lpp-fixture', {'fixture': 'owner'})):
+                 patch.object(v, 'verify_manifest', return_value=('lpp-fixture', {'fixture': 'owner'})), \
+                 patch.object(v.time, 'sleep') as sleep:
                 result = v.verify_lease(self.request, self.config, self.ca, 'fixture-token', kube, state, state, state)
             self.assertEqual(result['status'], 'SUCCEEDED')
+            self.assertEqual(sleep.call_count, 10)
+            self.assertTrue(all(call.args == (1.2,) for call in sleep.call_args_list))
             self.assertEqual(operations, ['begin'] + [operation for phase in v.PHASES
                                                        for operation in [('prepare', phase), ('capture', phase)]]
                              + ['publish', 'close'])
@@ -228,6 +231,21 @@ class RuntimeVerifierTests(unittest.TestCase):
             self.assertEqual(backend.request.call_args_list[1].args[1], v.API + '/claim')
             self.assertFalse((state / 'lease.json').exists())
             self.assertFalse((state / 'pending.json').exists())
+
+    def test_single_phase_waits_and_retries_capture_without_recreating(self):
+        with tempfile.TemporaryDirectory() as directory:
+            journal = Path(directory) / 'active.json'
+            manifest = self.manifest()
+            verifier = Mock()
+            verifier.invoke.side_effect = [manifest, v.Refused('capture rejected'), None]
+            kube = Mock()
+            kube.get.return_value = None
+            with patch.object(v.time, 'sleep') as sleep:
+                v.execute_phase(verifier, kube, self.request, self.plan, self.probe_id, self.node, 'ALLOWED', journal)
+            self.assertEqual([call.args for call in sleep.call_args_list], [(1.2,), (0.3,)])
+            self.assertEqual(kube.client.request.call_count, 3)
+            self.assertEqual(kube.cleanup.call_count, 1)
+            self.assertFalse(journal.exists())
 
 
 if __name__ == '__main__':

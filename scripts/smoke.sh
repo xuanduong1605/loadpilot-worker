@@ -7,8 +7,8 @@ name="lp-smoke-$(date +%s)-$RANDOM"
 netns="lp-smoke-$$"
 host_veth="lph$$"
 guest_veth="lpg$$"
-canary_ip=192.0.2.2
-host_ip=192.0.2.1
+canary_ip=192.0.2.10
+host_ip=192.0.2.9
 fixture_dir=$(mktemp -d "$STATE_DIR/cache/smoke.XXXXXX")
 http_pid=
 netns_created=false
@@ -33,7 +33,7 @@ trap cleanup EXIT
 # Use an external-to-Kubernetes canary for the same IP-based policy as LoadPilot jobs.
 ip -j -4 route show table all | python3 -c '
 import ipaddress, json, sys
-fixture = ipaddress.ip_network("192.0.2.0/30")
+fixture = ipaddress.ip_network("192.0.2.8/30")
 for route in json.load(sys.stdin):
     destination = route.get("dst", "default")
     if destination != "default" and ipaddress.ip_network(destination, strict=False).overlaps(fixture):

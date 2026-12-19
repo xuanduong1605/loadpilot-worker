@@ -386,6 +386,36 @@ class Verifier:
             self.process.wait()
 
 
+def execute_phase(verifier, kube, request, plan, probe_id, node, phase, phase_journal):
+    manifest = verifier.invoke('prepare', NODE, phase)
+    name, labels = verify_manifest(manifest, request, plan, probe_id, phase, node)
+    require(all(kube.get(kind, name) is None for kind in KINDS), 'Probe name already exists')
+    journal = {'requestId': request['requestId'], 'name': name, 'labels': labels}
+    atomic_json(phase_journal, journal)
+    try:
+        # Kubernetes Pod start timestamps have second-level precision. A Pod
+        # submitted in the same second as the prepared plan can otherwise have
+        # a recorded startTime earlier than the plan's precise createdAt.
+        time.sleep(1.2)
+        for item in manifest['items']:
+            kube.client.request('POST', resource_path(item['kind']) + '?fieldValidation=Strict', item)
+        kube.await_phase(name, phase, manifest['items'][2]['spec']['activeDeadlineSeconds'])
+        for attempt in range(3):
+            try:
+                verifier.invoke('capture', NODE, phase)
+                break
+            except Refused:
+                if attempt == 2:
+                    raise Refused('Official verifier rejected capture for ' + phase) from None
+                # Allow terminal status/resource versions or live clock log
+                # records to settle, without extending the verifier's guard.
+                time.sleep(0.15 if phase == 'CLOCK' else 0.3)
+        print('Captured ' + phase, flush=True)
+    finally:
+        kube.cleanup(journal)
+        phase_journal.unlink()
+
+
 def verify_lease(request, config, ca, token, kube, state, jar, classes):
     plan = validate_review(request, config, ca)
     nodes = kube.client.request('GET', '/api/v1/nodes')['items']
@@ -417,26 +447,16 @@ def verify_lease(request, config, ca, token, kube, state, jar, classes):
             verifier.invoke('begin')
             for phase in PHASES:
                 require(time.monotonic() < deadline, 'Verification exceeded local time budget')
-                manifest = verifier.invoke('prepare', NODE, phase)
-                name, labels = verify_manifest(manifest, request, plan, probe_id, phase, node)
-                require(all(kube.get(kind, name) is None for kind in KINDS), 'Probe name already exists')
-                journal = {'requestId': request['requestId'], 'name': name, 'labels': labels}
-                atomic_json(phase_journal, journal)
                 try:
-                    for item in manifest['items']:
-                        kube.client.request('POST', resource_path(item['kind']) + '?fieldValidation=Strict', item)
-                    kube.await_phase(name, phase, manifest['items'][2]['spec']['activeDeadlineSeconds'])
-                    for attempt in range(3):
-                        try:
-                            verifier.invoke('capture', NODE, phase)
-                            break
-                        except Refused:
-                            if attempt == 2:
-                                raise
-                    print('Captured ' + phase, flush=True)
-                finally:
-                    kube.cleanup(journal)
-                    phase_journal.unlink()
+                    execute_phase(verifier, kube, request, plan, probe_id, node, phase, phase_journal)
+                except Refused:
+                    if phase != 'CLOCK' or phase_journal.exists() or time.monotonic() >= deadline:
+                        raise
+                    # As in the manual verifier, retry a missed live clock
+                    # sample using the same sealed plan only after cleanup.
+                    # The original startup deadline remains enforced.
+                    print('Retrying live CLOCK capture after verified cleanup', flush=True)
+                    execute_phase(verifier, kube, request, plan, probe_id, node, phase, phase_journal)
             published = verifier.invoke('publish')
             require(published['profileSha256'] == request['profileSha256'] and published['verificationId'] == probe_id,
                     'Official receipt identity differs')
